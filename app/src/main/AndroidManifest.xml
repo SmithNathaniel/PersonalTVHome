@@ -7,6 +7,9 @@
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.READ_TV_LISTINGS" />
     <!-- A home launcher must be able to see every launchable application. -->
     <uses-permission
         android:name="android.permission.QUERY_ALL_PACKAGES"

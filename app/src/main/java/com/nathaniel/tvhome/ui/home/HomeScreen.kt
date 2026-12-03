@@ -1,5 +1,8 @@
 package com.nathaniel.tvhome.ui.home
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,12 +23,15 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.nathaniel.tvhome.ui.LocalActions
@@ -35,6 +41,9 @@ import com.nathaniel.tvhome.ui.navigation.LocalNavigator
 import com.nathaniel.tvhome.ui.navigation.Screen
 import com.nathaniel.tvhome.system.SystemSettings
 import com.nathaniel.tvhome.ui.theme.GlassSpec
+import com.nathaniel.tvhome.media.RecentMediaRepository
+import com.nathaniel.tvhome.media.READ_TV_LISTINGS_PERMISSION
+import com.nathaniel.tvhome.media.WatchNextState
 import kotlinx.coroutines.android.awaitFrame
 
 @Composable
@@ -47,6 +56,12 @@ fun HomeScreen() {
     val weather by container.weather.state.collectAsStateWithLifecycle()
     val media by container.media.state.collectAsStateWithLifecycle()
     val christmasSeason by container.scenes.christmasSeason.collectAsStateWithLifecycle()
+    val recentSpotify by container.recentMedia.spotify.collectAsStateWithLifecycle()
+    val recentNetflix by container.recentMedia.netflix.collectAsStateWithLifecycle()
+    var dockHasFocus by remember { mutableStateOf(false) }
+    val requestListings = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        container.recentMedia.refreshNetflix()
+    }
 
     val entries = remember(prefs.dockApps, apps) {
         prefs.dockApps.orEmpty().map { pkg -> DockEntry(pkg, apps.firstOrNull { it.packageName == pkg }) }
@@ -141,6 +156,7 @@ fun HomeScreen() {
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 if (entries.isNotEmpty()) {
+                    Box(Modifier.onFocusChanged { dockHasFocus = it.hasFocus }.focusGroup()) {
                     AppDock(
                         entries = entries,
                         iconSize = prefs.dockSize.iconDp,
@@ -153,6 +169,46 @@ fun HomeScreen() {
                         onAllApps = { navigator.navigate(Screen.Apps) },
                         festive = christmasSeason,
                     )
+                    val entry = entries.getOrNull(navigator.homeFocusIndex)
+                    val pkg = entry?.packageName
+                    if (dockHasFocus && entry?.app != null && !navigator.settingsOpen && navigator.appOptions == null) {
+                        if (pkg == RecentMediaRepository.NETFLIX_PACKAGE) {
+                            LaunchedEffect(pkg) { container.recentMedia.refreshNetflix() }
+                            val state = recentNetflix
+                            val message = when (state) {
+                                WatchNextState.PermissionRequired -> "Allow TV listings to see available Netflix Watch Next items."
+                                WatchNextState.Loading -> "Loading Watch Next..."
+                                WatchNextState.Unavailable -> "Watch Next is unavailable on this TV."
+                                is WatchNextState.Ready -> if (state.items.isEmpty()) "Netflix has not shared any Watch Next items." else null
+                            }
+                            RecentDockMenu(
+                                title = "Netflix · Watch Next",
+                                items = (state as? WatchNextState.Ready)?.items.orEmpty(),
+                                message = message,
+                                action = if (state == WatchNextState.PermissionRequired) ({ requestListings.launch(READ_TV_LISTINGS_PERMISSION) }) else null,
+                                onItemClick = {
+                                    if (!container.recentMedia.openNetflix(it)) {
+                                        navigator.toast("Opening Netflix; this item cannot be opened directly")
+                                        actions.launch(pkg)
+                                    }
+                                },
+                                modifier = Modifier.align(Alignment.TopCenter).offset(y = (-154).dp),
+                            )
+                        } else if (pkg in RecentMediaRepository.SPOTIFY_PACKAGES) {
+                            RecentDockMenu(
+                                title = "Spotify · Recently played on this TV",
+                                items = recentSpotify,
+                                message = if (recentSpotify.isEmpty()) "Play music on this TV to build your recent list." else null,
+                                action = null,
+                                onItemClick = {
+                                    navigator.toast("Opening Spotify")
+                                    actions.launch(entry.packageName)
+                                },
+                                modifier = Modifier.align(Alignment.TopCenter).offset(y = (-154).dp),
+                            )
+                        }
+                    }
+                    }
                 }
             }
         }

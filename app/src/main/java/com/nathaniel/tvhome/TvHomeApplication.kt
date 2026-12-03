@@ -6,6 +6,8 @@ import com.nathaniel.tvhome.apps.AppRepository
 import com.nathaniel.tvhome.apps.FavouriteApps
 import com.nathaniel.tvhome.lyrics.LyricsRepository
 import com.nathaniel.tvhome.media.MediaRepository
+import com.nathaniel.tvhome.media.PartyAudioVisualizer
+import com.nathaniel.tvhome.media.RecentMediaRepository
 import com.nathaniel.tvhome.prefs.PreferencesRepository
 import com.nathaniel.tvhome.system.SystemSettings
 import com.nathaniel.tvhome.wallpaper.SceneController
@@ -45,6 +47,8 @@ class AppContainer(context: Context) {
     val preferences = PreferencesRepository(context, scope)
     val apps = AppRepository(context, scope)
     val media = MediaRepository(context, scope)
+    internal val recentMedia = RecentMediaRepository(context, scope, media)
+    val partyAudioVisualizer = PartyAudioVisualizer()
     val wallpapers = WallpaperRepository(context)
     val weather = WeatherRepository(scope, preferences.preferences.map { it.weatherLocation })
     val scenes = SceneController(scope, wallpapers, preferences.preferences)

@@ -29,6 +29,14 @@ import java.net.HttpURLConnection
 import java.net.URL
 import kotlin.math.max
 
+internal fun mediaTitle(metadata: MediaMetadata): String? =
+    listOf(MediaMetadata.METADATA_KEY_TITLE, MediaMetadata.METADATA_KEY_DISPLAY_TITLE)
+        .firstNotNullOfOrNull { metadata.getString(it)?.trim()?.takeIf(String::isNotEmpty) }
+
+internal fun mediaArtist(metadata: MediaMetadata): String =
+    listOf(MediaMetadata.METADATA_KEY_ARTIST, MediaMetadata.METADATA_KEY_ALBUM_ARTIST, MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE)
+        .firstNotNullOfOrNull { metadata.getString(it)?.trim()?.takeIf(String::isNotEmpty) }.orEmpty()
+
 /**
  * Reads real playback metadata from other apps' MediaSessions. Requires notification-listener
  * access; without it the state is [MediaState.PermissionRequired].
@@ -55,6 +63,7 @@ class MediaRepository(private val context: Context, private val scope: Coroutine
     private var artRetryRunnable: Runnable? = null
     private var artRetryTrackKey: String? = null
     private var artRetryCount = 0
+    private var artSourceSignature: ArtworkSignature? = null
 
     /** Short gaps between tracks shouldn't make the widget disappear and reappear. */
     private val goIdle = Runnable { _state.value = MediaState.Idle }
@@ -147,7 +156,7 @@ class MediaRepository(private val context: Context, private val scope: Coroutine
     }
 
     private fun recompute() {
-        val withMetadata = controllers.filter { !it.metadata?.getString(MediaMetadata.METADATA_KEY_TITLE).isNullOrBlank() }
+        val withMetadata = controllers.filter { it.metadata?.let(::mediaTitle) != null }
         val chosen = withMetadata.firstOrNull { isPlayingState(it.playbackState?.state) }
             ?: withMetadata.firstOrNull { it.playbackState?.state == PlaybackState.STATE_PAUSED }
         activeController = chosen
@@ -163,11 +172,8 @@ class MediaRepository(private val context: Context, private val scope: Coroutine
         }
         mainHandler.removeCallbacks(goIdle)
         val metadata = chosen.metadata!!
-        val title = metadata.getString(MediaMetadata.METADATA_KEY_TITLE).orEmpty()
-        val artist = metadata.getString(MediaMetadata.METADATA_KEY_ARTIST)
-            ?: metadata.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST)
-            ?: metadata.getString(MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE)
-            ?: ""
+        val title = mediaTitle(metadata) ?: return
+        val artist = mediaArtist(metadata)
         val trackKey = "${chosen.packageName}|$title|$artist"
         val displayedKey = (_state.value as? MediaState.Active)?.nowPlaying?.trackKey
 
@@ -194,6 +200,15 @@ class MediaRepository(private val context: Context, private val scope: Coroutine
             artLoadingFor = null
             cancelArtworkRetry()
             art = Art(trackKey, null)
+            artSourceSignature = null
+        }
+        val signature = artworkSignature(metadata)
+        if (art?.artwork == null && signature != artSourceSignature) {
+            artJob?.cancel()
+            artJob = null
+            artLoadingFor = null
+            cancelArtworkRetry()
+            artSourceSignature = signature
         }
         val currentArt = art?.artwork
         if (currentArt == null && artLoadingFor != trackKey && artRetryRunnable == null && artRetryCount < MAX_ART_RETRIES) {
@@ -240,9 +255,8 @@ class MediaRepository(private val context: Context, private val scope: Coroutine
     }
 
     private fun artBitmap(metadata: MediaMetadata): Bitmap? =
-        metadata.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART)
-            ?: metadata.getBitmap(MediaMetadata.METADATA_KEY_ART)
-            ?: metadata.getBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON)
+        listOf(MediaMetadata.METADATA_KEY_ALBUM_ART, MediaMetadata.METADATA_KEY_ART, MediaMetadata.METADATA_KEY_DISPLAY_ICON)
+            .asSequence().mapNotNull(metadata::getBitmap).firstOrNull { !it.isRecycled && it.width > 0 && it.height > 0 }
 
     private fun artUris(metadata: MediaMetadata): List<String> = listOf(
         MediaMetadata.METADATA_KEY_ALBUM_ART_URI,
@@ -311,11 +325,8 @@ class MediaRepository(private val context: Context, private val scope: Coroutine
             if (art?.trackKey != trackKey || art?.artwork != null) return@Runnable
             val controller = activeController ?: return@Runnable
             val metadata = controller.metadata ?: return@Runnable
-            val title = metadata.getString(MediaMetadata.METADATA_KEY_TITLE).orEmpty()
-            val artist = metadata.getString(MediaMetadata.METADATA_KEY_ARTIST)
-                ?: metadata.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST)
-                ?: metadata.getString(MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE)
-                ?: ""
+            val title = mediaTitle(metadata) ?: return@Runnable
+            val artist = mediaArtist(metadata)
             if ("${controller.packageName}|$title|$artist" == trackKey) loadArtwork(trackKey, metadata)
         }.also { mainHandler.postDelayed(it, ART_RETRY_DELAY_MS) }
     }
@@ -326,6 +337,13 @@ class MediaRepository(private val context: Context, private val scope: Coroutine
         artRetryTrackKey = null
         artRetryCount = 0
     }
+
+    private fun artworkSignature(metadata: MediaMetadata): ArtworkSignature {
+        val bitmap = artBitmap(metadata)
+        return ArtworkSignature(artUris(metadata), bitmap?.generationId, bitmap?.width, bitmap?.height)
+    }
+
+    private data class ArtworkSignature(val uris: List<String>, val generationId: Int?, val width: Int?, val height: Int?)
 
     /**
      * Loads artwork published by a music app. Only HTTPS and content URIs are accepted, downloads are

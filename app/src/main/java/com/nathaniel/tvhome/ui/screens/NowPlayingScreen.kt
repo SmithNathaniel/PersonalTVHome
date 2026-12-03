@@ -1,5 +1,10 @@
 package com.nathaniel.tvhome.ui.screens
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import kotlin.math.roundToInt
 import androidx.compose.ui.util.lerp
@@ -69,11 +74,15 @@ import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.input.key.onPreviewKeyEvent
@@ -87,10 +96,20 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.core.content.ContextCompat
 import androidx.tv.material3.Text
 import com.nathaniel.tvhome.media.MediaState
 import com.nathaniel.tvhome.media.MusicSources
 import com.nathaniel.tvhome.media.NowPlaying
+import com.nathaniel.tvhome.media.AudioSpectrum
+import com.nathaniel.tvhome.media.snareReactiveLevel
+import com.nathaniel.tvhome.media.smoothLevel
+import com.nathaniel.tvhome.media.smoothSpectrum
+import com.nathaniel.tvhome.media.spectrumLevelAt
+import com.nathaniel.tvhome.R
 import com.nathaniel.tvhome.ui.LocalActions
 import com.nathaniel.tvhome.ui.LocalContainer
 import com.nathaniel.tvhome.ui.components.EmptyState
@@ -206,7 +225,42 @@ internal fun CenteredPlayer(
     onOpenSource: () -> Unit,
 ) {
     val media = LocalContainer.current.media
+    val partyAudioVisualizer = LocalContainer.current.partyAudioVisualizer
+    val spectrum by partyAudioVisualizer.bands.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
     var partyMode by remember { mutableStateOf(false) }
+    var audioPermissionGranted by remember {
+        mutableStateOf(ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED)
+    }
+    val requestAudioPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        audioPermissionGranted = granted
+        if (!granted && partyMode) {
+            Toast.makeText(context, R.string.party_audio_permission_denied, Toast.LENGTH_LONG).show()
+        }
+    }
+    DisposableEffect(partyMode, audioPermissionGranted, lifecycle, partyAudioVisualizer) {
+        fun startIfAllowed() {
+            if (partyMode && audioPermissionGranted && !partyAudioVisualizer.start()) {
+                Toast.makeText(context, R.string.party_audio_unavailable, Toast.LENGTH_LONG).show()
+            }
+        }
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START -> {
+                    audioPermissionGranted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+                    startIfAllowed()
+                }
+                Lifecycle.Event.ON_STOP -> partyAudioVisualizer.stop()
+                else -> Unit
+            }
+        }
+        lifecycle.addObserver(observer)
+        onDispose {
+            lifecycle.removeObserver(observer)
+            partyAudioVisualizer.stop()
+        }
+    }
     val partyDim by animateFloatAsState(if (partyMode) 0.7f else 0f, tween(520, easing = FastOutSlowInEasing), label = "partyDim")
     val partyBarsAlpha by animateFloatAsState(if (partyMode) 1f else 0f, tween(700, easing = FastOutSlowInEasing), label = "partyBarsAlpha")
     val partyCoverScale by animateFloatAsState(if (partyMode) 1.045f else 1f, tween(420, easing = FastOutSlowInEasing), label = "partyCoverScale")
@@ -261,7 +315,13 @@ internal fun CenteredPlayer(
                     icon = Icons.Rounded.GraphicEq,
                     description = if (partyMode) "Turn off Party Mode" else "Turn on Party Mode",
                     active = partyMode,
-                    onClick = { partyMode = !partyMode },
+                    onClick = {
+                        partyMode = !partyMode
+                        if (partyMode && !audioPermissionGranted) {
+                            Toast.makeText(context, R.string.party_audio_permission_explanation, Toast.LENGTH_LONG).show()
+                            requestAudioPermission.launch(Manifest.permission.RECORD_AUDIO)
+                        }
+                    },
                 )
                 Spacer(Modifier.width(6.dp))
                 QuietIconButton(
@@ -366,6 +426,7 @@ internal fun CenteredPlayer(
         EdgeAudioVisualizer(
             np.isPlaying,
             np.artwork,
+            spectrum,
             Modifier.fillMaxSize().graphicsLayer { alpha = partyBarsAlpha },
         )
     }
@@ -469,9 +530,34 @@ private fun BottomAudioVisualizer(isPlaying: Boolean, artwork: androidx.compose.
 private fun EdgeAudioVisualizer(
     isPlaying: Boolean,
     artwork: androidx.compose.ui.graphics.ImageBitmap?,
+    spectrum: AudioSpectrum?,
     modifier: Modifier = Modifier,
 ) {
     val palette = remember(artwork) { sampleArtworkPalette(artwork) }
+    val latestSpectrum by rememberUpdatedState(spectrum)
+    var displayedSpectrum by remember { mutableStateOf<AudioSpectrum?>(null) }
+    LaunchedEffect(spectrum != null) {
+        if (spectrum == null) {
+            displayedSpectrum = null
+        } else {
+            var previousFrame = 0L
+            while (true) {
+                withFrameNanos { frame ->
+                    val target = latestSpectrum
+                    if (target != null) {
+                        val elapsed = if (previousFrame == 0L) 1f / 60f else (frame - previousFrame) / 1_000_000_000f
+                        val previous = displayedSpectrum
+                        displayedSpectrum = AudioSpectrum(
+                            bands = smoothSpectrum(previous?.bands ?: FloatArray(target.bands.size), target.bands, elapsed),
+                            bass = smoothLevel(previous?.bass ?: 0f, target.bass, elapsed, 0.02f, 0.12f),
+                            snare = smoothLevel(previous?.snare ?: 0f, target.snare, elapsed, 0.008f, 0.09f),
+                        )
+                    }
+                    previousFrame = frame
+                }
+            }
+        }
+    }
     val transition = rememberInfiniteTransition(label = "partyEdgeVisualizer")
     val phase by transition.animateFloat(
         initialValue = 0f,
@@ -494,7 +580,12 @@ private fun EdgeAudioVisualizer(
             val spatialPhase = index.toFloat() / count * 6.283f
             val wave = (kotlin.math.sin(phase + spatialPhase + sidePhase) + 1f) / 2f
             val smoothed = wave * wave * (3f - 2f * wave)
-            val strength = playbackLevel * (0.12f + smoothed * 0.88f)
+            val audioLevel = displayedSpectrum?.let {
+                val center = (count - 1) / 2f
+                val frequencyPosition = kotlin.math.abs(index - center) / center
+                snareReactiveLevel(spectrumLevelAt(it.bands, frequencyPosition), it.bass, it.snare, frequencyPosition)
+            }
+            val strength = playbackLevel * (0.12f + (audioLevel ?: smoothed) * 0.88f)
             val edgeEnvelope = 0.36f + 0.64f * (1f - kotlin.math.abs(index - count / 2f) / (count / 2f))
             return partyVisualizerBarLength(barThickness, maxLength, strength, edgeEnvelope) to strength
         }

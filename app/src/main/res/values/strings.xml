@@ -4,4 +4,7 @@
     <string name="media_listener_label">Personal TV Home – Now Playing</string>
     <string name="volume_accessibility_service_label">Personal TV Home Volume Control</string>
     <string name="volume_accessibility_service_description">Filters volume up and down keys to adjust music volume and show the custom volume control. Does not read screen content.</string>
+    <string name="party_audio_permission_explanation">Party Mode uses audio permission to visualize TV sound. It does not record your microphone.</string>
+    <string name="party_audio_permission_denied">Audio permission denied. Party Mode will use its regular animation.</string>
+    <string name="party_audio_unavailable">Audio visualization is unavailable. Party Mode will use its regular animation.</string>
 </resources>
