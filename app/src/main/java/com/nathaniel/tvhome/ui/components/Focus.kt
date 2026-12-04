@@ -93,6 +93,8 @@ fun GlassButton(
     shadowAlpha: Float = 0.45f,
     /** Accessible name for the icon, used only when this button has no visible text. */
     iconContentDescription: String? = null,
+    /** Solid border colour while unfocused (e.g. the festive gold ring); focus still shows the white ring. */
+    borderColor: Color? = null,
 ) {
     val interaction = remember { MutableInteractionSource() }
     val focused by interaction.collectIsFocusedAsState()
@@ -111,6 +113,7 @@ fun GlassButton(
         elevation = if (focused) 14.dp else 6.dp,
         background = background,
         borderAlpha = if (focused) 0.9f else borderAlpha,
+        borderColor = if (focused) null else borderColor,
         strongBlur = strongBlur,
         shadowAlpha = shadowAlpha,
         modifier = modifier
@@ -152,6 +155,7 @@ fun GlassIconButton(
     borderAlpha: Float? = null,
     strongBlur: Boolean = false,
     shadowAlpha: Float = 0.45f,
+    borderColor: Color? = null,
 ) = GlassButton(
     text = null,
     onClick = onClick,
@@ -164,6 +168,7 @@ fun GlassIconButton(
     strongBlur = strongBlur,
     shadowAlpha = shadowAlpha,
     iconContentDescription = contentDescription,
+    borderColor = borderColor,
 )
 
 /** Focus-scaled container used by tiles; content stays put while it gently grows and lifts. */

@@ -57,12 +57,23 @@ class SceneController(
         .distinctUntilChanged()
         .stateIn(scope, SharingStarted.Eagerly, WallpaperCatalog.isChristmasSeason())
 
+    /** Ticks on the wall clock's 20-minute marks, so the Christmas photos take turns on Home. */
+    private val christmasSlot: Flow<Long> = flow {
+        while (true) {
+            val now = System.currentTimeMillis()
+            emit(WallpaperCatalog.christmasSlot(now))
+            val rotation = WallpaperCatalog.CHRISTMAS_ROTATION_MS
+            delay((rotation - now % rotation).coerceAtLeast(1_000L))
+        }
+    }.distinctUntilChanged()
+
     private val wallpaperScene: Flow<Scene> = combine(
         preferences.map { it.wallpaperId to it.blurLevel }.distinctUntilChanged(),
         previewWallpaperId,
         christmasSeason,
-    ) { (id, blur), preview, isChristmas ->
-        WallpaperRequest(preview ?: if (isChristmas) WallpaperCatalog.christmas.id else id, blur)
+        christmasSlot,
+    ) { (id, blur), preview, isChristmas, slot ->
+        WallpaperRequest(preview ?: WallpaperCatalog.seasonalWallpaperId(id, isChristmas, slot), blur)
     }
         .distinctUntilChanged()
         .transformLatest { request ->

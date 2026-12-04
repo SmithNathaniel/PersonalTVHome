@@ -36,6 +36,8 @@ class PartyAudioVisualizer internal constructor(
 
     private var visualizer: Visualizer? = null
     private val snareTracker = SnareTransientTracker()
+    private val beatTracker = BeatTracker()
+    private val normalizer = SpectrumNormalizer()
     private var lastCaptureNanos = 0L
 
     @Synchronized
@@ -68,15 +70,18 @@ class PartyAudioVisualizer internal constructor(
                                 if (samplingRate > 0) {
                                     val spectrum = analyzeSpectrum(fft, samplingRate, BAND_COUNT)
                                     val now = SystemClock.elapsedRealtimeNanos()
-                                    val elapsed = if (lastCaptureNanos == 0L) 0f else (now - lastCaptureNanos) / 1_000_000_000f
+                                    val elapsedNanos = if (lastCaptureNanos == 0L) 0L else now - lastCaptureNanos
+                                    val elapsed = elapsedNanos / 1_000_000_000f
                                     lastCaptureNanos = now
                                     _bands.value = spectrum.copy(
+                                        bands = normalizer.normalize(spectrum.bands, elapsed),
                                         snare = snareTracker.update(spectrum.bands, fft.size, samplingRate, elapsed),
+                                        // The hit happened somewhere since the previous capture; the middle is the best guess.
+                                        beat = beatTracker.update(spectrum.bands, spectrum.bass, now - elapsedNanos / 2),
                                     )
                                 } else {
                                     Log.w(TAG, "Audio visualization returned an invalid sample rate: $samplingRate")
-                                    snareTracker.reset()
-                                    lastCaptureNanos = 0L
+                                    resetTrackers()
                                     _bands.value = null
                                 }
                             }
@@ -121,8 +126,7 @@ class PartyAudioVisualizer internal constructor(
         val current = visualizer ?: return
         visualizer = null
         _bands.value = null
-        snareTracker.reset()
-        lastCaptureNanos = 0L
+        resetTrackers()
         try {
             current.setEnabled(false)
         } catch (e: IllegalStateException) {
@@ -131,9 +135,185 @@ class PartyAudioVisualizer internal constructor(
             current.release()
         }
     }
+
+    private fun resetTrackers() {
+        snareTracker.reset()
+        beatTracker.reset()
+        normalizer.reset()
+        lastCaptureNanos = 0L
+    }
 }
 
-internal data class AudioSpectrum(val bands: FloatArray, val bass: Float, val snare: Float = 0f)
+internal data class AudioSpectrum(val bands: FloatArray, val bass: Float, val snare: Float = 0f, val beat: BeatInfo = BeatInfo.None)
+
+/**
+ * The most recent kick and the tempo it implies. Times use [SystemClock.elapsedRealtimeNanos].
+ * When [confidence] is high the UI keeps pulsing on the predicted beat grid between captures,
+ * so the pulse stays locked to the music even though the spectrum only arrives ~20 times a second.
+ */
+internal data class BeatInfo(val lastBeatNanos: Long, val intervalNanos: Long, val confidence: Float) {
+    companion object {
+        val None = BeatInfo(0L, 0L, 0f)
+    }
+}
+
+/**
+ * Detects kicks with an adaptive threshold on low-frequency spectral flux, and estimates the
+ * tempo from the spacing of recent kicks (folded into 70–180 BPM so half/double time agree).
+ */
+internal class BeatTracker {
+    private var previous = FloatArray(0)
+    private var previousBass = 0f
+    private val history = FloatArray(HISTORY)
+    private var historySize = 0
+    private var historyIndex = 0
+    private var lastOnsetNanos = 0L
+    private val intervals = ArrayDeque<Long>()
+    private var info = BeatInfo.None
+
+    fun reset() {
+        previous = FloatArray(0)
+        previousBass = 0f
+        historySize = 0
+        historyIndex = 0
+        lastOnsetNanos = 0L
+        intervals.clear()
+        info = BeatInfo.None
+    }
+
+    fun update(bands: FloatArray, bass: Float, nowNanos: Long): BeatInfo {
+        if (previous.size != bands.size) previous = FloatArray(bands.size)
+        // Positive change only (energy arriving), weighted towards the low end where kicks live.
+        val lowCount = (bands.size / 3).coerceAtLeast(1)
+        var flux = 0f
+        for (i in bands.indices) {
+            val rise = (bands[i] - previous[i]).coerceAtLeast(0f)
+            flux += rise * if (i < lowCount) 1f else 0.25f
+        }
+        flux = flux / lowCount + (bass - previousBass).coerceAtLeast(0f) * 1.5f
+        bands.copyInto(previous)
+        previousBass = bass
+
+        var mean = 0f
+        for (i in 0 until historySize) mean += history[i]
+        mean = if (historySize > 0) mean / historySize else 0f
+        var variance = 0f
+        for (i in 0 until historySize) variance += (history[i] - mean) * (history[i] - mean)
+        val deviation = if (historySize > 0) kotlin.math.sqrt(variance / historySize) else 0f
+        history[historyIndex] = flux
+        historyIndex = (historyIndex + 1) % HISTORY
+        if (historySize < HISTORY) historySize++
+
+        val threshold = maxOf(MIN_FLUX, mean + deviation * 1.35f)
+        val sinceLast = nowNanos - lastOnsetNanos
+        val isOnset = historySize >= MIN_HISTORY && flux > threshold && (lastOnsetNanos == 0L || sinceLast >= MIN_INTERVAL_NANOS)
+        if (isOnset) {
+            if (lastOnsetNanos != 0L && sinceLast <= MAX_INTERVAL_NANOS) {
+                intervals.addLast(sinceLast)
+                if (intervals.size > MAX_INTERVALS) intervals.removeFirst()
+            }
+            lastOnsetNanos = nowNanos
+            val (interval, confidence) = estimateTempo(intervals)
+            info = BeatInfo(nowNanos, interval, confidence)
+        } else if (lastOnsetNanos != 0L && nowNanos - lastOnsetNanos > SILENCE_NANOS) {
+            // Breakdown or silence: stop predicting beats until the kicks come back.
+            intervals.clear()
+            info = info.copy(confidence = 0f)
+        }
+        return info
+    }
+
+    companion object {
+        private const val HISTORY = 24 // ≈1.2 s of captures at 20 Hz
+        private const val MIN_HISTORY = 6
+        private const val MIN_FLUX = 0.045f
+        private const val MIN_INTERVAL_NANOS = 280_000_000L // ≤ 214 BPM
+        private const val MAX_INTERVAL_NANOS = 2_000_000_000L
+        private const val SILENCE_NANOS = 2_500_000_000L
+        private const val MAX_INTERVALS = 12
+        private const val MIN_BEAT_NANOS = 333_333_333L // 180 BPM
+        private const val MAX_BEAT_NANOS = 857_142_857L // 70 BPM
+
+        /** Median inter-onset interval folded into 70–180 BPM, and the share of intervals that agree with it. */
+        fun estimateTempo(intervals: Collection<Long>): Pair<Long, Float> {
+            if (intervals.size < 3) return 0L to 0f
+            val folded = intervals.map { fold(it) }.sorted()
+            val median = folded[folded.size / 2]
+            val agreeing = folded.count { kotlin.math.abs(it - median) <= median * 0.08 }
+            return median to agreeing.toFloat() / folded.size
+        }
+
+        private fun fold(interval: Long): Long {
+            var i = interval
+            while (i > MAX_BEAT_NANOS) i /= 2
+            while (i < MIN_BEAT_NANOS) i *= 2
+            return i
+        }
+    }
+}
+
+/**
+ * Automatic gain: loud, heavily mastered songs no longer pin every bar at full height, and quiet
+ * songs still move. Each band is measured against its own recent peak and the loudest band's peak,
+ * so bars stay lively while the overall shape of the spectrum survives.
+ */
+internal class SpectrumNormalizer {
+    private var peaks = FloatArray(0)
+    private var globalPeak = FLOOR
+
+    fun reset() {
+        peaks = FloatArray(0)
+        globalPeak = FLOOR
+    }
+
+    fun normalize(bands: FloatArray, elapsedSeconds: Float): FloatArray {
+        if (peaks.size != bands.size) peaks = FloatArray(bands.size) { FLOOR }
+        val decay = exp(-elapsedSeconds.coerceIn(0f, 1f) / PEAK_DECAY_SECONDS)
+        globalPeak = maxOf(FLOOR, globalPeak * decay, bands.maxOrNull() ?: 0f)
+        return FloatArray(bands.size) { i ->
+            peaks[i] = maxOf(FLOOR, peaks[i] * decay, bands[i])
+            val level = 0.5f * bands[i] / peaks[i] + 0.5f * bands[i] / globalPeak
+            // A gentle curve keeps quiet parts low so the loud hits stand out.
+            level.coerceIn(0f, 1f).let { it * it * (1.6f - 0.6f * it) }
+        }
+    }
+
+    private companion object {
+        const val FLOOR = 0.2f
+        const val PEAK_DECAY_SECONDS = 3f
+    }
+}
+
+/**
+ * How strongly the bars should kick right now (1 on the beat, decaying quickly). With a confident
+ * tempo the pulse repeats on the predicted grid, so a missed or late capture doesn't drop a beat.
+ */
+internal fun beatPulse(
+    nowNanos: Long,
+    beat: BeatInfo?,
+    decaySeconds: Float = PULSE_DECAY_SECONDS,
+    riseSeconds: Float = 0f,
+): Float {
+    if (beat == null || beat.lastBeatNanos == 0L) return 0f
+    val since = (nowNanos - beat.lastBeatNanos).coerceAtLeast(0L)
+    val predicting = beat.confidence >= 0.5f && beat.intervalNanos > 0 && since < beat.intervalNanos * 8
+    val t = (if (predicting) since % beat.intervalNanos else since) / 1_000_000_000f
+    // An optional short swell into the beat softens the hit; the decay then sets how long it lingers.
+    if (riseSeconds > 0f && t < riseSeconds) return t / riseSeconds
+    return exp(-(t - riseSeconds).coerceAtLeast(0f) / decaySeconds)
+}
+
+private const val PULSE_DECAY_SECONDS = 0.11f
+
+/** Bar level: the band's own movement, a kick on every beat (strongest in the bass), and a snare accent. */
+internal fun beatSyncedLevel(bandLevel: Float, pulse: Float, snareLevel: Float, position: Float): Float {
+    val p = position.coerceIn(0f, 1f)
+    val band = bandLevel.coerceIn(0f, 1f)
+    val kick = pulse.coerceIn(0f, 1f) * (0.55f - 0.35f * p)
+    val base = band + (1f - band) * kick
+    val weight = (1f - kotlin.math.abs(p - 0.68f) / 0.32f).coerceIn(0f, 1f)
+    return (base + (1f - base) * snareLevel.coerceIn(0f, 1f) * weight * 0.4f).coerceIn(0f, 1f)
+}
 
 internal class SnareTransientTracker {
     private var previousBody = 0f
@@ -234,10 +414,16 @@ internal fun smoothLevel(previous: Float, target: Float, elapsedSeconds: Float, 
     return previous + (target - previous) * (1f - exp(-elapsed / timeConstant))
 }
 
-internal fun smoothSpectrum(previous: FloatArray, target: FloatArray, elapsedSeconds: Float): FloatArray {
+internal fun smoothSpectrum(
+    previous: FloatArray,
+    target: FloatArray,
+    elapsedSeconds: Float,
+    attackSeconds: Float = 0.014f,
+    releaseSeconds: Float = 0.12f,
+): FloatArray {
     return FloatArray(target.size) { index ->
         val old = previous.getOrElse(index) { 0f }
-        smoothLevel(old, target[index], elapsedSeconds, 0.014f, 0.12f)
+        smoothLevel(old, target[index], elapsedSeconds, attackSeconds, releaseSeconds)
     }
 }
 

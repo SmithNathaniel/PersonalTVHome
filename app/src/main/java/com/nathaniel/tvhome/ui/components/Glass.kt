@@ -166,6 +166,8 @@ fun GlassSurface(
     /** Use the more heavily blurred wallpaper variant, for surfaces specified with a larger blur radius. */
     strongBlur: Boolean = false,
     shadowAlpha: Float = 0.45f,
+    /** Solid border colour (e.g. the festive gold ring); takes precedence over [borderAlpha]. */
+    borderColor: Color? = null,
     content: @Composable BoxScope.() -> Unit,
 ) {
     val style = LocalGlassStyle.current
@@ -176,7 +178,15 @@ fun GlassSurface(
             .glassBackdrop(shape, strong = strongBlur)
             .background(background ?: style.tint.copy(alpha = (style.tintAlpha + tintBoost).coerceIn(0.04f, 0.9f)), shape)
             .then(if (background == null) Modifier.background(Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.07f), Color.Transparent)), shape) else Modifier)
-            .border(1.dp, if (borderAlpha != null) SolidColor(Color.White.copy(alpha = borderAlpha)) else glassEdge(), shape),
+            .border(
+                1.dp,
+                when {
+                    borderColor != null -> SolidColor(borderColor)
+                    borderAlpha != null -> SolidColor(Color.White.copy(alpha = borderAlpha))
+                    else -> glassEdge()
+                },
+                shape,
+            ),
         content = content,
     )
 }

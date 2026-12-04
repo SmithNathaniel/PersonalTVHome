@@ -52,13 +52,20 @@ data class NowPlaying(
     val canPlayPause: Boolean,
     val canSkipNext: Boolean,
     val canSkipPrevious: Boolean,
+    /**
+     * True only while the position is really moving (STATE_PLAYING and friends). Buffering and
+     * connecting still count as [isPlaying] for the play/pause button, but the clock must hold
+     * still, otherwise the extrapolated position — and the lyrics — run ahead of the audio.
+     */
+    val isAdvancing: Boolean = isPlaying,
 ) {
     val trackKey: String get() = "$packageName|$title|$artist"
 
     /** Extrapolates the playback position from the last report, as Android recommends. */
     fun positionAt(elapsedRealtime: Long): Long {
         if (positionMs < 0) return 0
-        val advanced = if (isPlaying) positionMs + ((elapsedRealtime - positionUpdatedAt) * speed).toLong() else positionMs
+        val elapsed = (elapsedRealtime - positionUpdatedAt).coerceAtLeast(0)
+        val advanced = if (isAdvancing) positionMs + (elapsed * speed).toLong() else positionMs
         return if (durationMs > 0) advanced.coerceIn(0, durationMs) else advanced.coerceAtLeast(0)
     }
 }

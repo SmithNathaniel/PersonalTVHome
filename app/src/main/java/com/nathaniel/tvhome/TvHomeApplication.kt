@@ -9,6 +9,7 @@ import com.nathaniel.tvhome.media.MediaRepository
 import com.nathaniel.tvhome.media.PartyAudioVisualizer
 import com.nathaniel.tvhome.media.RecentMediaRepository
 import com.nathaniel.tvhome.prefs.PreferencesRepository
+import com.nathaniel.tvhome.smarthome.HomeAssistantRepository
 import com.nathaniel.tvhome.system.SystemSettings
 import com.nathaniel.tvhome.wallpaper.SceneController
 import com.nathaniel.tvhome.wallpaper.WallpaperRepository
@@ -54,6 +55,7 @@ class AppContainer(context: Context) {
     val scenes = SceneController(scope, wallpapers, preferences.preferences)
     val systemSettings = SystemSettings(context)
     val lyrics = LyricsRepository(scope, media.state, preferences.preferences.map { it.showLyrics })
+    val homeAssistant = HomeAssistantRepository(context, scope)
 
     init {
         initialiseDock()

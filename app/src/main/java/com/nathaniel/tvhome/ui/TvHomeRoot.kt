@@ -48,6 +48,7 @@ import com.nathaniel.tvhome.ui.screens.AppOptionsSheet
 import com.nathaniel.tvhome.ui.screens.AppearanceScreen
 import com.nathaniel.tvhome.ui.screens.AppsScreen
 import com.nathaniel.tvhome.ui.screens.NowPlayingScreen
+import com.nathaniel.tvhome.ui.screens.HomeDashboardScreen
 import com.nathaniel.tvhome.ui.screens.SettingsPanel
 import com.nathaniel.tvhome.ui.screens.WallpapersScreen
 import com.nathaniel.tvhome.ui.theme.GlassStyle
@@ -128,6 +129,7 @@ fun TvHomeRoot(
                         Screen.Wallpapers -> WallpapersScreen()
                         Screen.Appearance -> AppearanceScreen()
                         Screen.NowPlaying -> NowPlayingScreen()
+                        Screen.HomeDashboard -> HomeDashboardScreen()
                     }
                 }
 

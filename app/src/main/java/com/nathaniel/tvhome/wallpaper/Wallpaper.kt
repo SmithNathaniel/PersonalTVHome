@@ -36,8 +36,36 @@ object WallpaperCatalog {
         "Photo by Collab Media on Unsplash",
     )
 
+    /** Every Christmas photo; choosing one keeps it on Home through the season. */
+    val christmasWallpapers: List<Wallpaper> = listOf(
+        christmas,
+        photo("1543589556-38f28c583483", "Christmas Tree", "Photo by Annie Spratt on Unsplash"),
+        photo("1543858710-af0479276bed", "Merry Christmas Ornament", "Photo by Sean Ferigan on Unsplash"),
+        photo("1524753223054-4192b37b3a54", "Christmas Wreath", "Photo by Honey Fangs on Unsplash"),
+        photo("1698836638897-b210b43d4365", "Christmas Tree at Home", "Photo by Pauline Iakovleva on Unsplash"),
+        photo("1482517967863-00e15c9b44be", "Baubles", "Photo by Chad Madden on Unsplash"),
+        photo("1702399853323-6440af678869", "Christmas Lights", "Photo by Tron Le on Unsplash"),
+    )
+
+    /** How long each Christmas photo stays on Home before the next one takes over. */
+    const val CHRISTMAS_ROTATION_MS: Long = 20 * 60 * 1000L
+
+    /** Which 20-minute slot of the day [epochMillis] falls in; each slot shows the next Christmas photo. */
+    fun christmasSlot(epochMillis: Long): Long = epochMillis / CHRISTMAS_ROTATION_MS
+
     fun isChristmasSeason(date: LocalDate = LocalDate.now()): Boolean =
         date.month == Month.DECEMBER && date.dayOfMonth in 1..25
+
+    /**
+     * The wallpaper Home shows: during the season the Christmas photos take turns, a new one every
+     * 20 minutes ([slot] from [christmasSlot]). Choosing a Christmas photo starts the cycle from it.
+     */
+    fun seasonalWallpaperId(chosenId: String, christmasSeason: Boolean, slot: Long = 0L): String {
+        if (!christmasSeason) return chosenId
+        val start = christmasWallpapers.indexOfFirst { it.id == chosenId }.coerceAtLeast(0)
+        val index = Math.floorMod(start + slot, christmasWallpapers.size.toLong()).toInt()
+        return christmasWallpapers[index].id
+    }
 
     /** Selected Unsplash photographs, selectable in Wallpapers. */
     val all: List<Wallpaper> = listOf(
@@ -66,8 +94,7 @@ object WallpaperCatalog {
         photo("1523947060924-f1fb2a7bbdec", "Pink Alley", "Photo by Keenan Constance on Unsplash"),
         photo("1523946638354-61fa6b810524", "Camera in Smoke", "Photo by Keenan Constance on Unsplash"),
         photo("1599477652523-934493edcdce", "Text", "Photo by Keenan Constance on Unsplash"),
-        christmas,
-    )
+    ) + christmasWallpapers
 
     val default: Wallpaper = all.first()
 

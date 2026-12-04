@@ -46,8 +46,8 @@ fun rememberLyricIndex(np: NowPlaying, lines: List<LyricLine>): Int {
             val position = np.positionAt(SystemClock.elapsedRealtime())
             val i = indexAt(lines, position)
             value = i
-            if (!np.isPlaying || i >= lines.lastIndex) break
-            val untilNext = ((lines[i + 1].timeMs - position) / np.speed.coerceAtLeast(0.25f)).toLong()
+            if (!np.isAdvancing || i >= lines.lastIndex) break
+            val untilNext = ((lines[i + 1].timeMs + AUDIO_LATENCY_MS - position) / np.speed.coerceAtLeast(0.25f)).toLong()
             delay(untilNext.coerceIn(30, 10_000))
         }
     }
@@ -56,9 +56,11 @@ fun rememberLyricIndex(np: NowPlaying, lines: List<LyricLine>): Int {
 
 private fun currentIndex(np: NowPlaying, lines: List<LyricLine>) = indexAt(lines, np.positionAt(SystemClock.elapsedRealtime()))
 
-private fun indexAt(lines: List<LyricLine>, positionMs: Long): Int {
-    // Lyrics are shown a touch early so they land as the line is sung.
-    val p = positionMs + LEAD_MS
+internal fun indexAt(lines: List<LyricLine>, positionMs: Long): Int {
+    // LRC timestamps mark when a line starts being sung. The TV's audio path (HDMI/ARC, soundbar,
+    // Bluetooth) plays a little behind the position the app reports, so hold each line back by that
+    // much rather than showing it early.
+    val p = positionMs - AUDIO_LATENCY_MS
     var lo = 0
     var hi = lines.lastIndex
     var found = -1
@@ -69,7 +71,7 @@ private fun indexAt(lines: List<LyricLine>, positionMs: Long): Int {
     return found
 }
 
-private const val LEAD_MS = 250L
+internal const val AUDIO_LATENCY_MS = 150L
 
 /**
  * Apple Music–style lyrics, three lines at a time: the line just sung (dim), the line being sung

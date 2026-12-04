@@ -4,12 +4,10 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.media.MediaMetadata
 import android.media.session.MediaController
 import android.media.session.MediaSessionManager
 import android.media.session.PlaybackState
-import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -25,9 +23,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.net.HttpURLConnection
-import java.net.URL
-import kotlin.math.max
 
 internal fun mediaTitle(metadata: MediaMetadata): String? =
     listOf(MediaMetadata.METADATA_KEY_TITLE, MediaMetadata.METADATA_KEY_DISPLAY_TITLE)
@@ -64,6 +59,9 @@ class MediaRepository(private val context: Context, private val scope: Coroutine
     private var artRetryTrackKey: String? = null
     private var artRetryCount = 0
     private var artSourceSignature: ArtworkSignature? = null
+    private val artwork = ArtworkFetcher(context)
+    private var onlineJob: Job? = null
+    private var onlineLookupFor: String? = null
 
     /** Short gaps between tracks shouldn't make the widget disappear and reappear. */
     private val goIdle = Runnable { _state.value = MediaState.Idle }
@@ -199,7 +197,11 @@ class MediaRepository(private val context: Context, private val scope: Coroutine
             artJob = null
             artLoadingFor = null
             cancelArtworkRetry()
-            art = Art(trackKey, null)
+            onlineJob?.cancel()
+            onlineJob = null
+            onlineLookupFor = null
+            // A cover seen earlier this session (replay, skip back) shows instantly.
+            art = Art(trackKey, artwork.cached(trackKey)?.asImageBitmap())
             artSourceSignature = null
         }
         val signature = artworkSignature(metadata)
@@ -217,6 +219,10 @@ class MediaRepository(private val context: Context, private val scope: Coroutine
 
         val playback = chosen.playbackState
         val actions = playback?.actions ?: 0L
+        val advancing = isAdvancingState(playback?.state)
+        // Some apps report a speed of 0 while playing; only then assume normal speed.
+        val reportedSpeed = playback?.playbackSpeed ?: 0f
+        val speed = if (reportedSpeed != 0f) kotlin.math.abs(reportedSpeed) else 1f
         val next = NowPlaying(
                 packageName = chosen.packageName,
                 platform = MusicSources.nameOf(chosen.packageName) ?: chosen.packageName,
@@ -227,11 +233,12 @@ class MediaRepository(private val context: Context, private val scope: Coroutine
                 durationMs = metadata.getLong(MediaMetadata.METADATA_KEY_DURATION),
                 positionMs = playback?.position ?: 0L,
                 positionUpdatedAt = playback?.lastPositionUpdateTime?.takeIf { it > 0 } ?: SystemClock.elapsedRealtime(),
-                speed = playback?.playbackSpeed?.takeIf { it > 0f } ?: 1f,
+                speed = speed,
                 isPlaying = isPlayingState(playback?.state),
                 canPlayPause = actions and (PlaybackState.ACTION_PLAY_PAUSE or PlaybackState.ACTION_PLAY or PlaybackState.ACTION_PAUSE) != 0L,
                 canSkipNext = actions and PlaybackState.ACTION_SKIP_TO_NEXT != 0L,
                 canSkipPrevious = actions and PlaybackState.ACTION_SKIP_TO_PREVIOUS != 0L,
+                isAdvancing = advancing,
         )
         val previous = (_state.value as? MediaState.Active)?.nowPlaying
         if (previous != null && isSameDisplay(previous, next)) return
@@ -268,6 +275,8 @@ class MediaRepository(private val context: Context, private val scope: Coroutine
         val bitmap = artBitmap(metadata)
         val uris = artUris(metadata)
         if (bitmap == null && uris.isEmpty()) {
+            // Many apps publish art a moment after the title. Give them about a second, then look it up.
+            if (artRetryCount >= ONLINE_LOOKUP_AFTER_RETRIES) lookUpOnline(trackKey, metadata)
             scheduleArtworkRetry(trackKey)
             return
         }
@@ -276,40 +285,42 @@ class MediaRepository(private val context: Context, private val scope: Coroutine
         artJob?.cancel()
         artLoadingFor = trackKey
         artJob = scope.launch {
-            val artwork = withContext(Dispatchers.Default) {
-                runCatching {
-                    val source = bitmap ?: loadFirstUri(uris) ?: return@runCatching null
-                    val longest = max(source.width, source.height)
-                    val scaled = if (longest > 640) {
-                        val s = 640f / longest
-                        Bitmap.createScaledBitmap(source, (source.width * s).toInt(), (source.height * s).toInt(), true)
-                    } else source
-                    scaled.asImageBitmap()
-                }.onFailure { Log.w(TAG, "Artwork processing failed", it) }.getOrNull()
-            }
+            val loaded = runCatching {
+                if (bitmap != null) withContext(Dispatchers.Default) { artwork.normalise(bitmap) } else artwork.loadFirst(uris)
+            }.onFailure { Log.w(TAG, "Artwork processing failed", it) }.getOrNull()
             if (artLoadingFor == trackKey) artLoadingFor = null
-            if (art?.trackKey == trackKey && art?.artwork == null) {
-                if (artwork != null) {
-                    art = Art(trackKey, artwork)
-                    cancelArtworkRetry()
-                    recompute()
-                } else {
-                    scheduleArtworkRetry(trackKey)
-                }
+            if (art?.trackKey != trackKey || art?.artwork != null) return@launch
+            if (loaded != null) {
+                showArtwork(trackKey, loaded)
+            } else {
+                // The app's link was broken or unreachable: don't wait, try the catalogues straight away.
+                lookUpOnline(trackKey, metadata)
+                scheduleArtworkRetry(trackKey)
             }
         }
     }
 
-    private suspend fun loadFirstUri(uris: List<String>): Bitmap? {
-        for (uri in uris) {
-            val bitmap = withContext(Dispatchers.IO) {
-                runCatching { loadUri(uri) }
-                    .onFailure { Log.w(TAG, "Artwork URI failed", it) }
-                    .getOrNull()
-            }
-            if (bitmap != null) return bitmap
+    private fun lookUpOnline(trackKey: String, metadata: MediaMetadata) {
+        if (onlineLookupFor == trackKey) return
+        onlineLookupFor = trackKey
+        val title = mediaTitle(metadata) ?: return
+        val artist = mediaArtist(metadata)
+        val album = metadata.getString(MediaMetadata.METADATA_KEY_ALBUM)
+        onlineJob?.cancel()
+        onlineJob = scope.launch {
+            val found = runCatching { artwork.lookUpOnline(trackKey, title, artist, album) }
+                .onFailure { Log.w(TAG, "Online artwork lookup failed", it) }.getOrNull()
+            if (found != null && art?.trackKey == trackKey && art?.artwork == null) showArtwork(trackKey, found)
         }
-        return null
+    }
+
+    private fun showArtwork(trackKey: String, bitmap: Bitmap) {
+        artwork.remember(trackKey, bitmap)
+        art = Art(trackKey, bitmap.asImageBitmap())
+        artJob?.cancel()
+        artLoadingFor = null
+        cancelArtworkRetry()
+        recompute()
     }
 
     private fun scheduleArtworkRetry(trackKey: String) {
@@ -345,60 +356,6 @@ class MediaRepository(private val context: Context, private val scope: Coroutine
 
     private data class ArtworkSignature(val uris: List<String>, val generationId: Int?, val width: Int?, val height: Int?)
 
-    /**
-     * Loads artwork published by a music app. Only HTTPS and content URIs are accepted, downloads are
-     * size-capped, and images are downsampled while decoding so a huge image can't exhaust memory.
-     */
-    private fun loadUri(raw: String): Bitmap? {
-        val uri = Uri.parse(spotifyImageUrl(raw) ?: raw)
-        val bytes: ByteArray = when (uri.scheme?.lowercase()) {
-            "https" -> {
-                val connection = (URL(uri.toString()).openConnection() as HttpURLConnection).apply {
-                    connectTimeout = 8_000
-                    readTimeout = 10_000
-                    instanceFollowRedirects = true
-                }
-                try {
-                    if (connection.responseCode != HttpURLConnection.HTTP_OK) return null
-                    if (connection.contentLengthLong > MAX_ART_BYTES) return null
-                    connection.inputStream.use { readCapped(it) } ?: return null
-                } finally {
-                    connection.disconnect()
-                }
-            }
-            "content", "android.resource" -> context.contentResolver.openInputStream(uri)?.use { readCapped(it) } ?: return null
-            else -> return null
-        }
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
-        var sample = 1
-        while (max(bounds.outWidth, bounds.outHeight) / (sample * 2) >= ART_TARGET_PX) sample *= 2
-        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
-    }
-
-    private fun readCapped(input: java.io.InputStream): ByteArray? {
-        val out = java.io.ByteArrayOutputStream()
-        val buffer = ByteArray(16 * 1024)
-        var total = 0L
-        while (true) {
-            val n = input.read(buffer)
-            if (n < 0) break
-            total += n
-            if (total > MAX_ART_BYTES) return null
-            out.write(buffer, 0, n)
-        }
-        return out.toByteArray()
-    }
-
-    /** Spotify publishes artwork as `spotify:image:<id>`, which maps to its public image CDN. */
-    private fun spotifyImageUrl(raw: String): String? {
-        val prefix = "spotify:image:"
-        if (!raw.startsWith(prefix)) return null
-        val id = raw.removePrefix(prefix)
-        return if (id.matches(Regex("[A-Za-z0-9]{16,64}"))) "https://i.scdn.co/image/$id" else null
-    }
-
     private fun unregisterAll() {
         mainHandler.removeCallbacks(goIdle)
         cancelPendingTrackSwitch()
@@ -406,6 +363,9 @@ class MediaRepository(private val context: Context, private val scope: Coroutine
         artJob?.cancel()
         artJob = null
         artLoadingFor = null
+        onlineJob?.cancel()
+        onlineJob = null
+        onlineLookupFor = null
         if (sessionsListenerRegistered) {
             runCatching { sessionManager.removeOnActiveSessionsChangedListener(sessionsListener) }
             sessionsListenerRegistered = false
@@ -414,6 +374,12 @@ class MediaRepository(private val context: Context, private val scope: Coroutine
         callbacks.clear()
         controllers = emptyList()
         activeController = null
+    }
+
+    /** States in which the playback position actually moves; buffering and connecting hold still. */
+    private fun isAdvancingState(state: Int?): Boolean = when (state) {
+        PlaybackState.STATE_PLAYING, PlaybackState.STATE_FAST_FORWARDING, PlaybackState.STATE_REWINDING -> true
+        else -> false
     }
 
     private fun isPlayingState(state: Int?): Boolean = when (state) {
@@ -429,9 +395,13 @@ class MediaRepository(private val context: Context, private val scope: Coroutine
         const val IDLE_GRACE_MS = 3_000L
         const val TRACK_CHANGE_DEBOUNCE_MS = 450L
         const val ART_RETRY_DELAY_MS = 500L
-        const val MAX_ART_RETRIES = 8
-        const val POSITION_TOLERANCE_MS = 1_500L
-        const val MAX_ART_BYTES = 8L * 1024 * 1024
-        const val ART_TARGET_PX = 640
+        const val MAX_ART_RETRIES = 10
+        /** Retries (×[ART_RETRY_DELAY_MS]) to wait for the app's own art before searching online. */
+        const val ONLINE_LOOKUP_AFTER_RETRIES = 2
+        /**
+         * Position reports that differ from our extrapolation by more than this are adopted. Kept
+         * small so the lyrics re-sync to the app's real position instead of drifting ahead.
+         */
+        const val POSITION_TOLERANCE_MS = 250L
     }
 }

@@ -14,6 +14,7 @@ sealed interface Screen {
     data object Wallpapers : Screen
     data object Appearance : Screen
     data object NowPlaying : Screen
+    data object HomeDashboard : Screen
 }
 
 enum class SettingsPage { Main, Dock, Weather, Clock, Applications, About }
