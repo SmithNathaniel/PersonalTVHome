@@ -1,6 +1,8 @@
 package com.nathaniel.tvhome.ui.screens
 
 import android.Manifest
+import android.os.SystemClock
+import android.provider.Settings
 import android.content.pm.PackageManager
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -80,6 +82,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.withFrameNanos
+import androidx.compose.runtime.State
+import androidx.compose.runtime.Stable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -105,7 +109,8 @@ import com.nathaniel.tvhome.media.MediaState
 import com.nathaniel.tvhome.media.MusicSources
 import com.nathaniel.tvhome.media.NowPlaying
 import com.nathaniel.tvhome.media.AudioSpectrum
-import com.nathaniel.tvhome.media.snareReactiveLevel
+import com.nathaniel.tvhome.media.beatPulse
+import com.nathaniel.tvhome.media.beatSyncedLevel
 import com.nathaniel.tvhome.media.smoothLevel
 import com.nathaniel.tvhome.media.smoothSpectrum
 import com.nathaniel.tvhome.media.spectrumLevelAt
@@ -239,11 +244,12 @@ internal fun CenteredPlayer(
             Toast.makeText(context, R.string.party_audio_permission_denied, Toast.LENGTH_LONG).show()
         }
     }
-    DisposableEffect(partyMode, audioPermissionGranted, lifecycle, partyAudioVisualizer) {
+    // Both the party edge bars and the regular bottom bars follow the music, so the audio reader runs
+    // whenever this screen is visible and microphone/audio-capture permission has been granted.
+    var visualizerRunning by remember { mutableStateOf(false) }
+    DisposableEffect(audioPermissionGranted, lifecycle, partyAudioVisualizer) {
         fun startIfAllowed() {
-            if (partyMode && audioPermissionGranted && !partyAudioVisualizer.start()) {
-                Toast.makeText(context, R.string.party_audio_unavailable, Toast.LENGTH_LONG).show()
-            }
+            if (audioPermissionGranted) visualizerRunning = partyAudioVisualizer.start()
         }
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
@@ -251,7 +257,10 @@ internal fun CenteredPlayer(
                     audioPermissionGranted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
                     startIfAllowed()
                 }
-                Lifecycle.Event.ON_STOP -> partyAudioVisualizer.stop()
+                Lifecycle.Event.ON_STOP -> {
+                    partyAudioVisualizer.stop()
+                    visualizerRunning = false
+                }
                 else -> Unit
             }
         }
@@ -259,8 +268,18 @@ internal fun CenteredPlayer(
         onDispose {
             lifecycle.removeObserver(observer)
             partyAudioVisualizer.stop()
+            visualizerRunning = false
         }
     }
+    LaunchedEffect(partyMode, audioPermissionGranted) {
+        // Give the reader a moment to start before deciding it's unavailable.
+        delay(400)
+        if (partyMode && audioPermissionGranted && !visualizerRunning) {
+            Toast.makeText(context, R.string.party_audio_unavailable, Toast.LENGTH_LONG).show()
+        }
+    }
+    val audioFrame = rememberAudioFrame(spectrum)
+    val animationsEnabled = rememberAnimationsEnabled()
     val partyDim by animateFloatAsState(if (partyMode) 0.7f else 0f, tween(520, easing = FastOutSlowInEasing), label = "partyDim")
     val partyBarsAlpha by animateFloatAsState(if (partyMode) 1f else 0f, tween(700, easing = FastOutSlowInEasing), label = "partyBarsAlpha")
     val partyCoverScale by animateFloatAsState(if (partyMode) 1.045f else 1f, tween(420, easing = FastOutSlowInEasing), label = "partyCoverScale")
@@ -418,6 +437,8 @@ internal fun CenteredPlayer(
                 BottomAudioVisualizer(
                     np.isPlaying,
                     np.artwork,
+                    audioFrame,
+                    animationsEnabled,
                     Modifier.align(Alignment.BottomCenter).offset(y = 24.dp).fillMaxWidth(0.9f).height(18.dp),
                 )
             }
@@ -426,7 +447,8 @@ internal fun CenteredPlayer(
         EdgeAudioVisualizer(
             np.isPlaying,
             np.artwork,
-            spectrum,
+            audioFrame,
+            animationsEnabled,
             Modifier.fillMaxSize().graphicsLayer { alpha = partyBarsAlpha },
         )
     }
@@ -496,32 +518,137 @@ private fun PlayerTrackInfo(np: NowPlaying, compact: Boolean, scale: Float = 1f)
     }
 }
 
+/** Smoothed, beat-aware audio for one rendered frame. Read only inside draw lambdas so it never recomposes. */
+@Stable
+private class AudioFrame(
+    val bands: FloatArray,
+    val caps: FloatArray,
+    val snare: Float,
+    val pulse: Float,
+    /** Slower versions for the full-screen party bars, which look frantic at the bottom bars' speed. */
+    val calmBands: FloatArray,
+    val calmPulse: Float,
+)
+
+/**
+ * Turns the ~20 Hz spectrum into per-frame levels: bars rise fast and fall gently (ease-out),
+ * peak caps drift down with gravity, and the beat pulse is computed on every display frame from
+ * the tracked tempo, so kicks land on the beat rather than on the next spectrum capture.
+ */
 @Composable
-private fun BottomAudioVisualizer(isPlaying: Boolean, artwork: androidx.compose.ui.graphics.ImageBitmap?, modifier: Modifier = Modifier) {
+private fun rememberAudioFrame(spectrum: AudioSpectrum?): State<AudioFrame?> {
+    val latest by rememberUpdatedState(spectrum)
+    val frame = remember { mutableStateOf<AudioFrame?>(null) }
+    LaunchedEffect(spectrum != null) {
+        if (spectrum == null) {
+            frame.value = null
+            return@LaunchedEffect
+        }
+        var previousFrame = 0L
+        while (true) {
+            withFrameNanos { now ->
+                val target = latest
+                if (target != null) {
+                    val elapsed = if (previousFrame == 0L) 1f / 60f else ((now - previousFrame) / 1_000_000_000f).coerceIn(0f, 0.1f)
+                    val previous = frame.value
+                    val bands = smoothSpectrum(previous?.bands ?: FloatArray(target.bands.size), target.bands, elapsed)
+                    val caps = FloatArray(bands.size) { i ->
+                        maxOf(bands[i], (previous?.caps?.getOrNull(i) ?: 0f) - CAP_FALL_PER_SECOND * elapsed)
+                    }
+                    val nowNanos = SystemClock.elapsedRealtimeNanos()
+                    frame.value = AudioFrame(
+                        bands = bands,
+                        caps = caps,
+                        snare = smoothLevel(previous?.snare ?: 0f, target.snare, elapsed, 0.008f, 0.09f),
+                        pulse = beatPulse(nowNanos, target.beat),
+                        calmBands = smoothSpectrum(
+                            previous?.calmBands ?: FloatArray(target.bands.size), target.bands, elapsed,
+                            PARTY_ATTACK_SECONDS, PARTY_RELEASE_SECONDS,
+                        ),
+                        calmPulse = beatPulse(nowNanos, target.beat, PARTY_PULSE_DECAY_SECONDS, PARTY_PULSE_RISE_SECONDS),
+                    )
+                }
+                previousFrame = now
+            }
+        }
+    }
+    return frame
+}
+
+private const val CAP_FALL_PER_SECOND = 0.9f
+
+// Party bars: glide up and settle slowly, with a softer, longer swell on each beat.
+private const val PARTY_ATTACK_SECONDS = 0.07f
+private const val PARTY_RELEASE_SECONDS = 0.35f
+private const val PARTY_PULSE_RISE_SECONDS = 0.04f
+private const val PARTY_PULSE_DECAY_SECONDS = 0.22f
+
+/** Honours the system "Remove animations" / animator-scale setting. */
+@Composable
+private fun rememberAnimationsEnabled(): Boolean {
+    val context = LocalContext.current
+    return remember(context) {
+        Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) > 0f
+    }
+}
+
+@Composable
+private fun BottomAudioVisualizer(
+    isPlaying: Boolean,
+    artwork: androidx.compose.ui.graphics.ImageBitmap?,
+    audio: State<AudioFrame?>,
+    animationsEnabled: Boolean,
+    modifier: Modifier = Modifier,
+) {
     val palette = remember(artwork) { sampleArtworkPalette(artwork) }
     val transition = rememberInfiniteTransition(label = "bottomVisualizer")
+    // Only used when the music can't be heard (no permission or unsupported): slow and low so it stays calm.
     val phase by transition.animateFloat(
         initialValue = 0f,
         targetValue = 6.283f,
-        animationSpec = infiniteRepeatable(tween(2_400, easing = LinearEasing), repeatMode = RepeatMode.Restart),
+        animationSpec = infiniteRepeatable(tween(4_200, easing = LinearEasing), repeatMode = RepeatMode.Restart),
         label = "bottomVisualizerPhase",
     )
+    val playbackLevel by animateFloatAsState(if (isPlaying) 1f else 0f, tween(600, easing = FastOutSlowInEasing), label = "bottomPlaybackLevel")
     Canvas(modifier) {
         val count = 56
         val gap = 3.dp.toPx()
         val barWidth = ((size.width - gap * (count - 1)) / count).coerceAtLeast(1.dp.toPx())
+        val capHeight = 1.5.dp.toPx()
         val center = (count - 1) / 2f
+        val frame = audio.value
         repeat(count) { index ->
-            val envelope = 0.18f + 0.82f * (1f - kotlin.math.abs(index - center) / (center + 1f))
-            val wave = (kotlin.math.sin(phase - index * 0.2f) + 1f) / 2f
-            val pulse = if (isPlaying) 0.12f + 0.88f * wave else 0.08f
-            val height = size.height * envelope * pulse
+            // Bass in the middle, highs towards both ends, mirrored like the party bars.
+            val position = kotlin.math.abs(index - center) / center
+            val envelope = 0.3f + 0.7f * (1f - position * 0.75f)
+            val level = when {
+                !animationsEnabled -> 0f
+                frame != null -> beatSyncedLevel(spectrumLevelAt(frame.bands, position), frame.pulse * playbackLevel, frame.snare, position)
+                else -> 0.1f + 0.4f * (kotlin.math.sin(phase - index * 0.2f) + 1f) / 2f
+            }
+            val strength = 0.1f + 0.9f * level * playbackLevel
+            val height = (size.height * envelope * strength).coerceAtLeast(barWidth)
+            val x = index * (barWidth + gap)
+            val color = palette[index % palette.size]
             drawRoundRect(
-                color = palette[index % palette.size].copy(alpha = 0.3f + 0.68f * pulse),
-                topLeft = Offset(index * (barWidth + gap), size.height - height),
+                color = color.copy(alpha = (0.3f + 0.6f * strength + 0.1f * (frame?.pulse ?: 0f) * playbackLevel).coerceAtMost(1f)),
+                topLeft = Offset(x, size.height - height),
                 size = androidx.compose.ui.geometry.Size(barWidth, height),
                 cornerRadius = CornerRadius(barWidth / 2f),
             )
+            if (frame != null && animationsEnabled && playbackLevel > 0.05f) {
+                // Peak caps hang briefly above each bar and drift back down.
+                val cap = 0.1f + 0.9f * spectrumLevelAt(frame.caps, position) * playbackLevel
+                val capTop = size.height - (size.height * envelope * cap).coerceAtLeast(barWidth) - capHeight * 2f
+                if (capTop < size.height - height - capHeight) {
+                    drawRoundRect(
+                        color = color.copy(alpha = 0.55f * playbackLevel),
+                        topLeft = Offset(x, capTop.coerceAtLeast(0f)),
+                        size = androidx.compose.ui.geometry.Size(barWidth, capHeight),
+                        cornerRadius = CornerRadius(capHeight / 2f),
+                    )
+                }
+            }
         }
     }
 }
@@ -530,39 +657,16 @@ private fun BottomAudioVisualizer(isPlaying: Boolean, artwork: androidx.compose.
 private fun EdgeAudioVisualizer(
     isPlaying: Boolean,
     artwork: androidx.compose.ui.graphics.ImageBitmap?,
-    spectrum: AudioSpectrum?,
+    audio: State<AudioFrame?>,
+    animationsEnabled: Boolean,
     modifier: Modifier = Modifier,
 ) {
     val palette = remember(artwork) { sampleArtworkPalette(artwork) }
-    val latestSpectrum by rememberUpdatedState(spectrum)
-    var displayedSpectrum by remember { mutableStateOf<AudioSpectrum?>(null) }
-    LaunchedEffect(spectrum != null) {
-        if (spectrum == null) {
-            displayedSpectrum = null
-        } else {
-            var previousFrame = 0L
-            while (true) {
-                withFrameNanos { frame ->
-                    val target = latestSpectrum
-                    if (target != null) {
-                        val elapsed = if (previousFrame == 0L) 1f / 60f else (frame - previousFrame) / 1_000_000_000f
-                        val previous = displayedSpectrum
-                        displayedSpectrum = AudioSpectrum(
-                            bands = smoothSpectrum(previous?.bands ?: FloatArray(target.bands.size), target.bands, elapsed),
-                            bass = smoothLevel(previous?.bass ?: 0f, target.bass, elapsed, 0.02f, 0.12f),
-                            snare = smoothLevel(previous?.snare ?: 0f, target.snare, elapsed, 0.008f, 0.09f),
-                        )
-                    }
-                    previousFrame = frame
-                }
-            }
-        }
-    }
     val transition = rememberInfiniteTransition(label = "partyEdgeVisualizer")
     val phase by transition.animateFloat(
         initialValue = 0f,
         targetValue = 6.283f,
-        animationSpec = infiniteRepeatable(tween(3_800, easing = LinearEasing), repeatMode = RepeatMode.Restart),
+        animationSpec = infiniteRepeatable(tween(5_200, easing = LinearEasing), repeatMode = RepeatMode.Restart),
         label = "partyEdgePhase",
     )
     val playbackLevel by animateFloatAsState(
@@ -575,34 +679,43 @@ private fun EdgeAudioVisualizer(
         val verticalCount = 36
         val barThickness = 4.dp.toPx()
         val maxLength = 38.dp.toPx()
+        val frame = audio.value
+        val pulse = (frame?.calmPulse ?: 0f) * playbackLevel * 0.75f
 
         fun lengthFor(index: Int, count: Int, sidePhase: Float): Pair<Float, Float> {
-            val spatialPhase = index.toFloat() / count * 6.283f
-            val wave = (kotlin.math.sin(phase + spatialPhase + sidePhase) + 1f) / 2f
-            val smoothed = wave * wave * (3f - 2f * wave)
-            val audioLevel = displayedSpectrum?.let {
-                val center = (count - 1) / 2f
-                val frequencyPosition = kotlin.math.abs(index - center) / center
-                snareReactiveLevel(spectrumLevelAt(it.bands, frequencyPosition), it.bass, it.snare, frequencyPosition)
+            val center = (count - 1) / 2f
+            val frequencyPosition = kotlin.math.abs(index - center) / center
+            val level = when {
+                !animationsEnabled -> 0.1f
+                frame != null -> beatSyncedLevel(spectrumLevelAt(frame.calmBands, frequencyPosition), pulse, frame.snare * 0.5f, frequencyPosition)
+                else -> {
+                    val wave = (kotlin.math.sin(phase + index.toFloat() / count * 6.283f + sidePhase) + 1f) / 2f
+                    0.1f + 0.45f * wave * wave * (3f - 2f * wave)
+                }
             }
-            val strength = playbackLevel * (0.12f + (audioLevel ?: smoothed) * 0.88f)
+            val strength = playbackLevel * (0.1f + level * 0.9f)
             val edgeEnvelope = 0.36f + 0.64f * (1f - kotlin.math.abs(index - count / 2f) / (count / 2f))
             return partyVisualizerBarLength(barThickness, maxLength, strength, edgeEnvelope) to strength
         }
 
+        // Each beat flashes the bars a little brighter as well as longer.
+        fun alphaFor(strength: Float) = (0.18f + 0.56f * strength + 0.14f * pulse).coerceAtMost(1f)
+
         repeat(horizontalCount) { index ->
             val x = index * size.width / horizontalCount
             val (length, strength) = lengthFor(index, horizontalCount, 0f)
-            val color = palette[index * palette.size / horizontalCount]
-            drawRoundRect(color.copy(alpha = 0.18f + 0.56f * strength), Offset(x, 0f), androidx.compose.ui.geometry.Size(size.width / horizontalCount * 0.58f, length), CornerRadius(barThickness / 2f))
-            drawRoundRect(color.copy(alpha = 0.18f + 0.56f * strength), Offset(x, size.height - length), androidx.compose.ui.geometry.Size(size.width / horizontalCount * 0.58f, length), CornerRadius(barThickness / 2f))
+            val color = palette[index * palette.size / horizontalCount].copy(alpha = alphaFor(strength))
+            val width = size.width / horizontalCount * 0.58f
+            drawRoundRect(color, Offset(x, 0f), androidx.compose.ui.geometry.Size(width, length), CornerRadius(barThickness / 2f))
+            drawRoundRect(color, Offset(x, size.height - length), androidx.compose.ui.geometry.Size(width, length), CornerRadius(barThickness / 2f))
         }
         repeat(verticalCount) { index ->
             val y = index * size.height / verticalCount
             val (length, strength) = lengthFor(index, verticalCount, 1.1f)
-            val color = palette[index * palette.size / verticalCount]
-            drawRoundRect(color.copy(alpha = 0.18f + 0.56f * strength), Offset(0f, y), androidx.compose.ui.geometry.Size(length, size.height / verticalCount * 0.5f), CornerRadius(barThickness / 2f))
-            drawRoundRect(color.copy(alpha = 0.18f + 0.56f * strength), Offset(size.width - length, y), androidx.compose.ui.geometry.Size(length, size.height / verticalCount * 0.5f), CornerRadius(barThickness / 2f))
+            val color = palette[index * palette.size / verticalCount].copy(alpha = alphaFor(strength))
+            val height = size.height / verticalCount * 0.5f
+            drawRoundRect(color, Offset(0f, y), androidx.compose.ui.geometry.Size(length, height), CornerRadius(barThickness / 2f))
+            drawRoundRect(color, Offset(size.width - length, y), androidx.compose.ui.geometry.Size(length, height), CornerRadius(barThickness / 2f))
         }
     }
 }

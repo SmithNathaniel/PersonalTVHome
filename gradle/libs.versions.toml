@@ -8,6 +8,7 @@ lifecycle = "2.8.7"
 coreKtx = "1.15.0"
 datastore = "1.1.1"
 coroutines = "1.9.0"
+okhttp = "4.12.0"
 robolectric = "4.14.1"
 roborazzi = "1.38.0"
 junit = "4.13.2"
@@ -30,6 +31,7 @@ compose-ui-tooling = { module = "androidx.compose.ui:ui-tooling" }
 tv-material = { module = "androidx.tv:tv-material", version.ref = "tvMaterial" }
 datastore-preferences = { module = "androidx.datastore:datastore-preferences", version.ref = "datastore" }
 coroutines-android = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-android", version.ref = "coroutines" }
+okhttp = { module = "com.squareup.okhttp3:okhttp", version.ref = "okhttp" }
 junit = { module = "junit:junit", version.ref = "junit" }
 robolectric = { module = "org.robolectric:robolectric", version.ref = "robolectric" }
 roborazzi = { module = "io.github.takahirom.roborazzi:roborazzi", version.ref = "roborazzi" }

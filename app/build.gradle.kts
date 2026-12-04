@@ -64,7 +64,7 @@ dependencies {
     implementation(libs.tv.material)
     implementation(libs.datastore.preferences)
     implementation(libs.coroutines.android)
-
+    implementation(libs.okhttp)
     testImplementation(libs.junit)
     testImplementation(libs.robolectric)
     testImplementation(libs.roborazzi)

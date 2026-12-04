@@ -27,6 +27,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.focus.FocusRequester
@@ -64,7 +65,8 @@ fun HomeScreen() {
     }
 
     val entries = remember(prefs.dockApps, apps) {
-        prefs.dockApps.orEmpty().map { pkg -> DockEntry(pkg, apps.firstOrNull { it.packageName == pkg }) }
+        prefs.dockApps.orEmpty().map { pkg -> DockEntry(pkg, apps.firstOrNull { it.packageName == pkg }) } +
+            DockEntry(HOME_DASHBOARD_ENTRY_ID, null)
     }
     val requesters = remember(entries.size) { List(entries.size) { FocusRequester() } }
     val settingsRequester = remember { FocusRequester() }
@@ -94,11 +96,14 @@ fun HomeScreen() {
         val scaledMaxWidth = maxWidth / scale
         val scaledMaxHeight = maxHeight / scale
         CompositionLocalProvider(LocalDensity provides Density(baseDensity.density * scale, baseDensity.fontScale * scale)) {
+            // Drawn first so it falls behind everything else on Home.
+            if (christmasSeason) Snowfall(Modifier.fillMaxSize())
             PersonalHeader(
                 use24Hour = prefs.use24Hour,
                 showSeconds = prefs.showSeconds,
                 weather = weather,
                 location = prefs.weatherLocation,
+                festive = christmasSeason,
                 modifier = Modifier
                     .align(Alignment.TopStart)
                     .padding(start = 56.dp, top = 40.dp)
@@ -117,8 +122,9 @@ fun HomeScreen() {
                             onNext = container.media::skipNext,
                             onPrevious = container.media::skipPrevious,
                             onEnableAccess = actions::enableNowPlaying,
+                            festive = christmasSeason,
                         )
-                        if (christmasSeason) ChristmasHat(Modifier.align(Alignment.TopEnd).offset(x = 3.dp, y = (-9).dp).size(20.dp))
+                        if (christmasSeason) HollySprig(Modifier.align(Alignment.TopStart).offset(x = (-12).dp, y = (-13).dp).size(32.dp))
                     }
                 Spacer(Modifier.width(12.dp))
                     Box {
@@ -127,11 +133,11 @@ fun HomeScreen() {
                             contentDescription = "Network settings",
                             onClick = { actions.openSystem(SystemSettings.Target.Network) },
                             size = 52.dp,
-                            background = GlassSpec.StatusBackground,
+                            background = if (christmasSeason) Festive.CocoaButton else GlassSpec.StatusBackground,
                             borderAlpha = GlassSpec.StatusBorderAlpha,
+                            borderColor = if (christmasSeason) Festive.Gold else null,
                             shadowAlpha = GlassSpec.StatusShadowAlpha,
                         )
-                        if (christmasSeason) ChristmasHat(Modifier.align(Alignment.TopEnd).offset(x = 2.dp, y = (-7).dp).size(18.dp))
                     }
                 Spacer(Modifier.width(12.dp))
                     Box {
@@ -141,11 +147,12 @@ fun HomeScreen() {
                             onClick = { navigator.openSettings() },
                             modifier = Modifier.focusRequester(settingsRequester),
                             size = 52.dp,
-                            background = GlassSpec.StatusBackground,
+                            background = if (christmasSeason) Festive.CocoaButton else GlassSpec.StatusBackground,
                             borderAlpha = GlassSpec.StatusBorderAlpha,
+                            borderColor = if (christmasSeason) Festive.Gold else null,
                             shadowAlpha = GlassSpec.StatusShadowAlpha,
                         )
-                        if (christmasSeason) ChristmasHat(Modifier.align(Alignment.TopEnd).offset(x = 2.dp, y = (-7).dp).size(18.dp))
+                        if (christmasSeason) SantaHat(Modifier.align(Alignment.TopCenter).offset(x = 1.dp, y = (-17).dp).size(width = 48.dp, height = 30.dp).graphicsLayer { rotationZ = 12f; transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0.5f, 0.85f) })
                     }
             }
 
@@ -164,8 +171,10 @@ fun HomeScreen() {
                         focusRequesters = requesters,
                         focusedIndex = navigator.homeFocusIndex,
                         onFocusIndex = { navigator.homeFocusIndex = it },
-                        onOpen = { entry -> actions.launch(entry.packageName) },
-                        onOptions = { entry -> navigator.appOptions = entry.packageName },
+                        onOpen = { entry ->
+                            if (entry.isHomeDashboard) navigator.navigate(Screen.HomeDashboard) else actions.launch(entry.packageName)
+                        },
+                        onOptions = { entry -> if (!entry.isHomeDashboard) navigator.appOptions = entry.packageName },
                         onAllApps = { navigator.navigate(Screen.Apps) },
                         festive = christmasSeason,
                     )

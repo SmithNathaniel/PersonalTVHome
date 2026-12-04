@@ -114,7 +114,7 @@ fun rememberPosition(np: NowPlaying): Long {
     val position by produceState(np.positionAt(SystemClock.elapsedRealtime()), np) {
         while (true) {
             value = np.positionAt(SystemClock.elapsedRealtime())
-            if (!np.isPlaying) break
+            if (!np.isAdvancing) break
             delay((1000 - value % 1000).coerceIn(50, 1000))
         }
     }
@@ -145,6 +145,7 @@ fun NowPlayingWidget(
     onPrevious: () -> Unit,
     onEnableAccess: () -> Unit,
     modifier: Modifier = Modifier,
+    festive: Boolean = false,
 ) {
     AnimatedContent(
         targetState = state,
@@ -154,14 +155,15 @@ fun NowPlayingWidget(
         modifier = modifier,
     ) { s ->
         when (s) {
-            is MediaState.Active -> ActiveWidget(s.nowPlaying, onOpen, onPlayPause, onPrevious, onNext)
+            is MediaState.Active -> ActiveWidget(s.nowPlaying, onOpen, onPlayPause, onPrevious, onNext, festive)
             MediaState.Idle -> GlassIconButton(
                 icon = Icons.Outlined.OutlinedMusicNote,
                 contentDescription = "Now Playing",
                 onClick = onOpen,
                 size = 52.dp,
-                background = GlassSpec.StatusBackground,
+                background = if (festive) Festive.CocoaButton else GlassSpec.StatusBackground,
                 borderAlpha = GlassSpec.StatusBorderAlpha,
+                borderColor = if (festive) Festive.Gold else null,
                 shadowAlpha = GlassSpec.StatusShadowAlpha,
             )
             MediaState.PermissionRequired -> GlassIconButton(
@@ -169,8 +171,9 @@ fun NowPlayingWidget(
                 contentDescription = "Enable Now Playing access",
                 onClick = onEnableAccess,
                 size = 52.dp,
-                background = GlassSpec.StatusBackground,
+                background = if (festive) Festive.CocoaButton else GlassSpec.StatusBackground,
                 borderAlpha = GlassSpec.StatusBorderAlpha,
+                borderColor = if (festive) Festive.Gold else null,
                 shadowAlpha = GlassSpec.StatusShadowAlpha,
             )
         }
@@ -184,6 +187,7 @@ private fun ActiveWidget(
     onPlayPause: () -> Unit,
     onPrevious: () -> Unit,
     onNext: () -> Unit,
+    festive: Boolean,
 ) {
     val position = rememberPosition(np)
     val interaction = remember { MutableInteractionSource() }
@@ -192,8 +196,9 @@ private fun ActiveWidget(
         RoundedCornerShape(26.dp),
         modifier = Modifier.width(320.dp).height(92.dp),
         elevation = 8.dp,
-        background = Color(0xFF0F1113).copy(alpha = 0.12f),
+        background = if (festive) Festive.CocoaButton.copy(alpha = 0.55f) else Color(0xFF0F1113).copy(alpha = 0.12f),
         borderAlpha = if (focused) 0.9f else GlassSpec.StatusBorderAlpha,
+        borderColor = if (festive && !focused) Festive.Gold else null,
         shadowAlpha = GlassSpec.StatusShadowAlpha,
     ) {
         Box(Modifier.fillMaxSize()) {

@@ -122,16 +122,20 @@ class LyricsRepository(
             // Fall back to a search, accepting only results whose length matches the playing track.
             val body = get("/api/search", listOf("track_name" to title, "artist_name" to artist)) ?: continue
             val results = JSONArray(body)
-            var best: Lyrics? = null
+            // Different cuts of a song (radio edit, album version) have different timings, so prefer
+            // the synced lyrics whose length is closest to the playing track.
+            var bestSynced: Pair<Double, Lyrics>? = null
+            var bestOther: Lyrics? = null
             for (i in 0 until minOf(results.length(), 10)) {
                 val record = results.optJSONObject(i) ?: continue
-                val duration = record.optDouble("duration", 0.0)
-                if (q.durationSec > 0 && abs(duration - q.durationSec) > 3) continue
+                val diff = abs(record.optDouble("duration", 0.0) - q.durationSec)
+                if (q.durationSec > 0 && diff > 3) continue
                 val lyrics = parseRecord(record) ?: continue
-                if (lyrics is Lyrics.Synced) return@withContext lyrics
-                if (best == null) best = lyrics
+                if (lyrics is Lyrics.Synced) {
+                    if (bestSynced == null || diff < bestSynced.first) bestSynced = diff to lyrics
+                } else if (bestOther == null) bestOther = lyrics
             }
-            if (best != null) return@withContext best
+            (bestSynced?.second ?: bestOther)?.let { return@withContext it }
         }
         null
     }

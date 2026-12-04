@@ -113,6 +113,12 @@ The launcher is personalised in code. Change these before you build:
 - **Wallpaper shows a plain landscape**: the TV couldn't download the photo. It will show once the TV is online.
 - **`INSTALL_FAILED_UPDATE_INCOMPATIBLE`**: an older copy was signed with a different key. Run `adb uninstall com.nathaniel.tvhome`, then install again.
 
+## Home Assistant dashboard
+
+The dashboard connects to Home Assistant over HTTPS and its WebSocket API. On the TV, open **Home Dashboard → Connection**, enter the HTTPS address of your Home Assistant instance and a long-lived access token, then select **Connect**. Create a token in your Home Assistant user profile under **Security**.
+
+The token is encrypted with Android Keystore and stored only on this device. The dashboard subscribes to entity state changes and can toggle supported light, switch, fan, input-boolean, automation, and script entities. Other entity types are shown as read-only where available. Plain HTTP is intentionally rejected; use Home Assistant Cloud or a trusted HTTPS reverse proxy for remote/local access.
+
 ## Privacy and security
 
 - All network traffic is HTTPS-only (plain HTTP is blocked by the app's network security config).

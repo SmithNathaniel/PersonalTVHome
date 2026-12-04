@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Apps
+import androidx.compose.material.icons.rounded.Home
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -61,8 +62,11 @@ import com.nathaniel.tvhome.ui.theme.GlassSpec
 import com.nathaniel.tvhome.ui.theme.Scenic
 import kotlin.math.sin
 
+const val HOME_DASHBOARD_ENTRY_ID = "personal-tv-home-dashboard"
+
 data class DockEntry(val packageName: String, val app: LauncherApp?) {
-    val name: String get() = app?.label ?: FavouriteApps.nameFor(packageName) ?: packageName
+    val isHomeDashboard: Boolean get() = packageName == HOME_DASHBOARD_ENTRY_ID
+    val name: String get() = if (isHomeDashboard) "Home Dashboard" else app?.label ?: FavouriteApps.nameFor(packageName) ?: packageName
 }
 
 /**
@@ -91,11 +95,15 @@ fun AppDock(
                 GlassSurface(
                     shape = RoundedCornerShape(20.dp),
                     elevation = 18.dp,
-                    background = GlassSpec.DockBackground,
+                    background = if (festive) Festive.Cocoa else GlassSpec.DockBackground,
                     borderAlpha = GlassSpec.DockBorderAlpha,
+                    borderColor = if (festive) Festive.Gold.copy(alpha = 0.8f) else null,
                     strongBlur = true,
                     shadowAlpha = GlassSpec.DockShadowAlpha,
                 ) {
+                    // Inside the dock's own surface so it sits over the glass but under the apps,
+                    // which keeps the focused app (and its antlers) in front of the garland.
+                    if (festive) WrappedGarland(cornerRadius = 20.dp, modifier = Modifier.matchParentSize())
                     Row(
                         Modifier.padding(horizontal = (gap + 1).dp, vertical = (iconSize * 0.227f).dp),
                         horizontalArrangement = Arrangement.spacedBy(gap.dp),
@@ -116,27 +124,38 @@ fun AppDock(
                     }
                 }
                 if (festive) {
-                    ChristmasGarland(
+                    // The bow ties the wrapped garland together at the top centre.
+                    RedBow(
                         Modifier
                             .align(Alignment.TopCenter)
-                            .offset(y = (-15).dp)
-                            .width((entries.size * iconSize + (entries.size - 1) * gap + 2 * (gap + 1)).dp)
-                            .height(20.dp),
+                            .offset(y = (-24).dp)
+                            .size(width = 42.dp, height = 32.dp),
                     )
                 }
             }
             Spacer(Modifier.width(ALL_APPS_GAP.dp))
-            GlassIconButton(
-                icon = Icons.Rounded.Apps,
-                contentDescription = "All apps",
-                onClick = onAllApps,
-                size = ALL_APPS_SIZE.dp,
-                background = GlassSpec.DockBackground,
-                borderAlpha = GlassSpec.DockBorderAlpha,
-                strongBlur = true,
-                shadowAlpha = GlassSpec.DockShadowAlpha,
-                modifier = Modifier.onFocusChanged { if (it.isFocused) onFocusIndex(ALL_APPS_INDEX) },
-            )
+            Box {
+                GlassIconButton(
+                    icon = Icons.Rounded.Apps,
+                    contentDescription = "All apps",
+                    onClick = onAllApps,
+                    size = ALL_APPS_SIZE.dp,
+                    background = if (festive) Festive.Cocoa else GlassSpec.DockBackground,
+                    borderAlpha = GlassSpec.DockBorderAlpha,
+                    borderColor = if (festive) Festive.GoldSoft else null,
+                    strongBlur = true,
+                    shadowAlpha = GlassSpec.DockShadowAlpha,
+                    modifier = Modifier.onFocusChanged { if (it.isFocused) onFocusIndex(ALL_APPS_INDEX) },
+                )
+                if (festive) {
+                    RedBow(
+                        Modifier
+                            .align(Alignment.TopCenter)
+                            .offset(y = (-15).dp)
+                            .size(width = 30.dp, height = 22.dp),
+                    )
+                }
+            }
         }
         Spacer(Modifier.height(13.dp))
         // Discreet caption naming the focused app; no permanent text labels in the dock.
@@ -175,59 +194,36 @@ private fun DockIcon(
                 scaleY = scale
                 translationY = -6.dp.toPx() * highlight
             }
-            .shadow((13 * highlight).dp, shape, clip = false, ambientColor = Color.White.copy(alpha = 0.6f), spotColor = Color.Black)
-            .border(1.5.dp, Color.White.copy(alpha = 0.18f + 0.62f * highlight), shape)
+            .shadow((13 * highlight).dp, shape, clip = false, ambientColor = (if (festive) Festive.Gold else Color.White).copy(alpha = 0.6f), spotColor = Color.Black)
+            .border(1.5.dp, if (festive) Festive.Cream.copy(alpha = 0.3f + 0.6f * highlight) else Color.White.copy(alpha = 0.18f + 0.62f * highlight), shape)
             .tvClickable(interaction, onLongClick, onClick),
     ) {
-        AppIcon(entry.app, entry.name, size.dp)
-        if (festive) ChristmasHat(Modifier.align(Alignment.TopEnd).offset(x = 4.dp, y = (-7).dp).size(22.dp))
-    }
-}
-
-@Composable
-internal fun ChristmasHat(modifier: Modifier = Modifier) {
-    Canvas(modifier) {
-        val hat = Path().apply {
-            moveTo(size.width * 0.12f, size.height * 0.7f)
-            lineTo(size.width * 0.83f, size.height * 0.55f)
-            lineTo(size.width * 0.64f, size.height * 0.12f)
-            quadraticTo(size.width * 0.33f, size.height * 0.2f, size.width * 0.12f, size.height * 0.7f)
-            close()
+        if (entry.isHomeDashboard) {
+            Box(
+                Modifier
+                    .size(size.dp)
+                    .clip(shape)
+                    .background(Brush.linearGradient(listOf(Color(0xFFFFD978), Color(0xFFE7AE2E)))),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(Icons.Rounded.Home, contentDescription = entry.name, tint = Color(0xFF262218), modifier = Modifier.size(size.dp * 0.58f))
+            }
+        } else {
+            AppIcon(entry.app, entry.name, size.dp)
         }
-        drawPath(hat, Color(0xFFD94343))
-        drawRoundRect(
-            Color.White,
-            topLeft = Offset(size.width * 0.08f, size.height * 0.64f),
-            size = Size(size.width * 0.82f, size.height * 0.2f),
-            cornerRadius = CornerRadius(size.height * 0.1f),
-        )
-        drawCircle(Color.White, radius = size.minDimension * 0.12f, center = Offset(size.width * 0.64f, size.height * 0.1f))
-    }
-}
-
-@Composable
-private fun ChristmasGarland(modifier: Modifier = Modifier) {
-    Canvas(modifier) {
-        val cord = Path()
-        val pointCount = 40
-        repeat(pointCount + 1) { index ->
-            val fraction = index.toFloat() / pointCount
-            val x = size.width * fraction
-            val y = size.height * (0.16f + 0.54f * sin(fraction * Math.PI).toFloat())
-            if (index == 0) cord.moveTo(x, y) else cord.lineTo(x, y)
-        }
-        drawPath(cord, Color(0xFF456540), style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round))
-        val bulbs = listOf(Color(0xFFFFD978), Color(0xFFE85B53), Color(0xFFEAF2CC))
-        repeat(17) { index ->
-            val fraction = index / 16f
-            val x = size.width * fraction
-            val y = size.height * (0.16f + 0.54f * sin(fraction * Math.PI).toFloat())
-            drawCircle(bulbs[index % bulbs.size].copy(alpha = 0.24f), radius = 7.dp.toPx(), center = Offset(x, y))
-            drawCircle(bulbs[index % bulbs.size], radius = 3.dp.toPx(), center = Offset(x, y))
+        if (festive) {
+            // The focused app grows a pair of reindeer antlers.
+            ReindeerAntlers(
+                grow = highlight,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .offset(y = (-15).dp)
+                    .size(width = (size * 0.7f).dp, height = 16.dp),
+            )
         }
     }
 }
 
 const val ALL_APPS_INDEX = -2
 private const val ALL_APPS_SIZE = 44
-private const val ALL_APPS_GAP = 11
+private const val ALL_APPS_GAP = 16
